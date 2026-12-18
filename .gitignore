@@ -1,0 +1,41 @@
+# --- Rust / Cargo build artifacts ---
+/target
+**/*.rs.bk
+Cargo.lock.backup
+
+# --- Editor & IDE temporary files ---
+# VS Code / VSCodium
+.vscode/*
+!.vscode/settings.json
+!.vscode/tasks.json
+!.vscode/launch.json
+*.code-workspace
+
+# Vim / Neovim
+*~
+*.swp
+*.swo
+
+# JetBrains (CLion, RustRover, etc.)
+.idea/
+*.iml
+
+# Emacs
+\#*\#
+/.#*
+
+# --- OS & filesystem artifacts ---
+.DS_Store
+Thumbs.db
+*.bak
+*.tmp
+*.orig
+
+# --- Logs & crash dumps ---
+*.log
+core
+core.*
+
+# --- Release packaging artifacts ---
+/dist/
+.test-*/
