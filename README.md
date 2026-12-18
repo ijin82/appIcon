@@ -18,6 +18,11 @@ It is designed for portable binaries, AppImages, Electron apps, and custom launc
   - **Raster images** (PNG, JPEG, WebP, BMP, GIF, TIFF): validates a minimum resolution of `500×500` px, crops the maximal center-inscribed square automatically, removes any stale `.svg` with the same name, and generates Lanczos3-scaled PNGs for `16..512` px.
   - Live square preview before saving.
   - Refreshes the icon theme cache automatically via `gtk-update-icon-cache -f -t`.
+- **Icon export & automatic backup/restore**:
+  - **Export**: Save a copy of the application's current icon (resolved from absolute paths, user/system `hicolor`, `/usr/share/pixmaps`, or the active GTK icon theme) to any location.
+  - **Automatic backup & Restore Original**: Before replacing an application's icon for the first time, AppIcon backs up the original `Icon=` value and any pre-existing user `hicolor` files to `~/.config/appicon/backups/`. Whenever a backup exists, the **Restore Original** button is enabled to revert cleanly to the original icon.
+- **Bilingual UI (English / Russian)**:
+  - Live `EN` / `RU` language switcher in the header bar; preference is persisted in `~/.config/appicon/config.ini` (respecting `XDG_CONFIG_HOME`).
 - **Safe `.desktop` editing**:
   - Edits `Name`, `Comment`, `Icon`, and `StartupWMClass` inside `[Desktop Entry]` while preserving all other keys, comments, and `[Desktop Action ...]` sections.
   - Updates active locale overrides (e.g., `Name[ru]`, `Comment[ru]`) when present so GNOME reflects changes immediately.
@@ -130,8 +135,10 @@ cargo test
 ## Project Architecture
 
 - [`src/main.rs`](src/main.rs) — `adw::Application` bootstrap (`io.github.appicon`) and `--version` CLI flag.
+- [`src/config.rs`](src/config.rs) — persistent settings (`~/.config/appicon/config.ini`) and original icon backup/restore (`~/.config/appicon/backups/`).
+- [`src/i18n.rs`](src/i18n.rs) — English / Russian localization strings and live language toggling.
 - [`src/desktop.rs`](src/desktop.rs) — `.desktop` scanner, section-preserving writer, locale-aware key updates, `StartupWMClass` inference from `Exec=`, and `update-desktop-database` integration.
-- [`src/icons.rs`](src/icons.rs) — image validation (`>= 500×500` px for raster), maximal centered square cropping, SVG rasterization via `resvg`, hicolor installation (`16..512` px + `scalable`), and `gtk-update-icon-cache`.
+- [`src/icons.rs`](src/icons.rs) — image validation (`>= 500×500` px for raster), maximal centered square cropping, SVG rasterization via `resvg`, hicolor installation (`16..512` px + `scalable`), icon resolution/export, and `gtk-update-icon-cache`.
 - [`src/ui.rs`](src/ui.rs) — GNOME HIG interface built with `AdwNavigationSplitView`, `AdwPreferencesGroup`, `AdwEntryRow`, `GtkFileDialog`, and `AdwToastOverlay`.
 - [`assets/appicon.svg`](assets/appicon.svg) — vector application icon for AppIcon itself.
 - [`install.sh`](install.sh) — installer and uninstaller script for GNOME.

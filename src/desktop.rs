@@ -341,7 +341,9 @@ fn apply_desktop_edits(
         }
         if !*wrote_icon {
             if let Some(icon) = new_icon {
-                out.push(format!("Icon={icon}"));
+                if !icon.is_empty() {
+                    out.push(format!("Icon={icon}"));
+                }
                 *wrote_icon = true;
             }
         }
@@ -401,7 +403,9 @@ fn apply_desktop_edits(
                 }
                 if key == "Icon" {
                     if let Some(icon) = new_icon {
-                        out_lines.push(format!("Icon={icon}"));
+                        if !icon.is_empty() {
+                            out_lines.push(format!("Icon={icon}"));
+                        }
                         wrote_icon = true;
                         continue;
                     }
@@ -439,6 +443,65 @@ fn apply_desktop_edits(
 
 pub fn update_desktop_database(dir: &Path) {
     let _ = Command::new("update-desktop-database").arg(dir).status();
+}
+
+/// Update only the `Icon=` key inside `[Desktop Entry]` (removing it if `new_icon` is empty)
+/// while leaving all other keys and sections untouched.
+pub fn update_desktop_icon_only(path: &Path, new_icon: &str) -> Result<(), String> {
+    let content = fs::read_to_string(path)
+        .map_err(|e| format!("Failed to read {}: {e}", path.display()))?;
+
+    let updated = apply_icon_only_edit(&content, new_icon.trim());
+
+    fs::write(path, updated)
+        .map_err(|e| format!("Failed to save {}: {e}", path.display()))?;
+
+    if let Some(parent) = path.parent() {
+        update_desktop_database(parent);
+    }
+
+    Ok(())
+}
+
+fn apply_icon_only_edit(content: &str, new_icon: &str) -> String {
+    let mut out_lines: Vec<String> = Vec::new();
+    let mut in_desktop_entry = false;
+    let mut wrote_icon = false;
+
+    for raw_line in content.lines() {
+        let trimmed = raw_line.trim();
+        if trimmed.starts_with('[') && trimmed.ends_with(']') {
+            if in_desktop_entry && !wrote_icon && !new_icon.is_empty() {
+                out_lines.push(format!("Icon={new_icon}"));
+                wrote_icon = true;
+            }
+            in_desktop_entry = trimmed == "[Desktop Entry]";
+            out_lines.push(raw_line.to_string());
+            continue;
+        }
+
+        if in_desktop_entry && !trimmed.is_empty() && !trimmed.starts_with('#') {
+            if let Some((k, _)) = raw_line.split_once('=') {
+                if k.trim() == "Icon" {
+                    if !new_icon.is_empty() {
+                        out_lines.push(format!("Icon={new_icon}"));
+                    }
+                    wrote_icon = true;
+                    continue;
+                }
+            }
+        }
+
+        out_lines.push(raw_line.to_string());
+    }
+
+    if in_desktop_entry && !wrote_icon && !new_icon.is_empty() {
+        out_lines.push(format!("Icon={new_icon}"));
+    }
+
+    let mut result = out_lines.join("\n");
+    result.push('\n');
+    result
 }
 
 #[cfg(test)]
@@ -514,5 +577,17 @@ Exec=/usr/bin/foo --new-window
             Some("io.github.aster")
         );
         assert_eq!(suggest_wm_class("sh -c 'echo hi'"), None);
+    }
+
+    #[test]
+    fn test_apply_icon_only_edit() {
+        let input = "[Desktop Entry]\nName=App\nIcon=new-icon\nExec=/usr/bin/app\n";
+        let restored = apply_icon_only_edit(input, "orig-icon");
+        assert!(restored.contains("Icon=orig-icon\n"));
+        assert!(restored.contains("Name=App\n"));
+
+        let removed = apply_icon_only_edit(input, "");
+        assert!(!removed.contains("Icon="));
+        assert!(removed.contains("Name=App\n"));
     }
 }

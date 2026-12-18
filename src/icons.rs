@@ -7,6 +7,8 @@ use image::{DynamicImage, GenericImageView};
 use resvg::tiny_skia;
 use resvg::usvg;
 
+use crate::i18n::{self, Lang};
+
 pub const MIN_RASTER_SIZE: u32 = 500;
 pub const ICON_SIZES: &[u32] = &[16, 24, 32, 48, 64, 128, 256, 512];
 pub const PREVIEW_SIZE: u32 = 128;
@@ -48,7 +50,7 @@ impl PreparedIcon {
         }
     }
 
-    pub fn summary(&self) -> String {
+    pub fn summary(&self, lang: Lang) -> String {
         match self {
             PreparedIcon::Svg {
                 source_path,
@@ -77,12 +79,14 @@ impl PreparedIcon {
                     .and_then(|s| s.to_str())
                     .unwrap_or("image");
                 if orig_width == orig_height {
-                    format!(
-                        "{fname} — {orig_width}×{orig_height} (квадрат) → PNG 16..512 px"
-                    )
+                    i18n::fmt_raster_summary_square(lang, fname, *orig_width, *orig_height)
                 } else {
-                    format!(
-                        "{fname} — {orig_width}×{orig_height} → квадрат {cropped_side}×{cropped_side} → PNG 16..512 px"
+                    i18n::fmt_raster_summary_cropped(
+                        lang,
+                        fname,
+                        *orig_width,
+                        *orig_height,
+                        *cropped_side,
                     )
                 }
             }
@@ -97,7 +101,7 @@ pub struct InstallReport {
 
 /// Load and validate an image file (SVG or raster >= 500x500), crop raster images
 /// to their maximal center-inscribed square, and generate an RGBA preview.
-pub fn prepare_icon(path: &Path) -> Result<PreparedIcon, String> {
+pub fn prepare_icon(path: &Path, lang: Lang) -> Result<PreparedIcon, String> {
     let is_svg = path
         .extension()
         .and_then(|s| s.to_str())
@@ -107,17 +111,17 @@ pub fn prepare_icon(path: &Path) -> Result<PreparedIcon, String> {
     if is_svg {
         prepare_svg(path)
     } else {
-        prepare_raster(path)
+        prepare_raster(path, lang)
     }
 }
 
 fn prepare_svg(path: &Path) -> Result<PreparedIcon, String> {
     let raw_bytes = fs::read(path)
-        .map_err(|e| format!("Не удалось прочитать SVG {}: {e}", path.display()))?;
+        .map_err(|e| format!("Failed to read SVG {}: {e}", path.display()))?;
 
     let opt = usvg::Options::default();
     let tree = usvg::Tree::from_data(&raw_bytes, &opt)
-        .map_err(|e| format!("Некорректный SVG-файл: {e}"))?;
+        .map_err(|e| format!("Invalid SVG file: {e}"))?;
 
     let size = tree.size();
     let preview_rgba = render_svg_to_rgba(&tree, PREVIEW_SIZE)?;
@@ -132,15 +136,13 @@ fn prepare_svg(path: &Path) -> Result<PreparedIcon, String> {
     })
 }
 
-fn prepare_raster(path: &Path) -> Result<PreparedIcon, String> {
+fn prepare_raster(path: &Path, lang: Lang) -> Result<PreparedIcon, String> {
     let img = image::open(path)
-        .map_err(|e| format!("Не удалось открыть изображение {}: {e}", path.display()))?;
+        .map_err(|e| format!("Failed to open image {}: {e}", path.display()))?;
 
     let (w, h) = img.dimensions();
     if w < MIN_RASTER_SIZE || h < MIN_RASTER_SIZE {
-        return Err(format!(
-            "Изображение слишком маленькое: {w}×{h} px. Минимальный размер — {MIN_RASTER_SIZE}×{MIN_RASTER_SIZE} px (или выберите .svg)."
-        ));
+        return Err(i18n::fmt_raster_too_small(lang, w, h, MIN_RASTER_SIZE));
     }
 
     let square = crop_max_square(&img);
@@ -276,6 +278,50 @@ pub fn refresh_icon_cache(hicolor_dir: &Path) {
         .status();
 }
 
+/// Resolve an icon value (absolute path or icon name) to the highest-quality file on disk
+/// by checking absolute paths, the user hicolor directory, system hicolor, and `/usr/share/pixmaps`.
+pub fn resolve_icon_in_dirs(icon_value: &str, user_hicolor: &Path) -> Option<PathBuf> {
+    let trimmed = icon_value.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+
+    let as_path = Path::new(trimmed);
+    if as_path.is_absolute() && as_path.is_file() {
+        return Some(as_path.to_path_buf());
+    }
+
+    let hicolor_roots = [user_hicolor, Path::new("/usr/share/icons/hicolor")];
+    for root in hicolor_roots {
+        let svg = root.join(format!("scalable/apps/{trimmed}.svg"));
+        if svg.is_file() {
+            return Some(svg);
+        }
+        for &size in ICON_SIZES.iter().rev() {
+            let png = root.join(format!("{size}x{size}/apps/{trimmed}.png"));
+            if png.is_file() {
+                return Some(png);
+            }
+        }
+    }
+
+    for ext in ["svg", "png", "xpm"] {
+        let pixmap = Path::new("/usr/share/pixmaps").join(format!("{trimmed}.{ext}"));
+        if pixmap.is_file() {
+            return Some(pixmap);
+        }
+    }
+
+    None
+}
+
+/// Copy a resolved icon file to `dest`.
+pub fn export_icon_file(source: &Path, dest: &Path) -> Result<(), String> {
+    fs::copy(source, dest)
+        .map(|_| ())
+        .map_err(|e| format!("{e}"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -298,7 +344,7 @@ mod tests {
         let img = RgbaImage::new(499, 600);
         img.save(&tmp).unwrap();
 
-        let res = prepare_icon(&tmp);
+        let res = prepare_icon(&tmp, Lang::En);
         let _ = fs::remove_file(&tmp);
         assert!(res.is_err());
     }
@@ -312,7 +358,7 @@ mod tests {
         let img = RgbaImage::from_pixel(700, 500, Rgba([40, 120, 220, 255]));
         img.save(&src).unwrap();
 
-        let prepared = prepare_icon(&src).expect("should accept 700x500 image");
+        let prepared = prepare_icon(&src, Lang::En).expect("should accept 700x500 image");
         let report = install_icon(&prepared, "demo-app", &base).expect("install should succeed");
 
         assert!(report.installed_svg.is_none());
@@ -323,6 +369,10 @@ mod tests {
             let loaded = image::open(&p).unwrap();
             assert_eq!(loaded.dimensions(), (size, size));
         }
+
+        // resolve_icon_in_dirs should pick the largest PNG (512x512)
+        let resolved = resolve_icon_in_dirs("demo-app", &base).unwrap();
+        assert_eq!(resolved, base.join("512x512/apps/demo-app.png"));
 
         let _ = fs::remove_file(&src);
         let _ = fs::remove_dir_all(&base);
@@ -337,7 +387,7 @@ mod tests {
         let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128"><rect width="128" height="128" rx="24" fill="#3584e4"/></svg>"##;
         fs::write(&src, svg).unwrap();
 
-        let prepared = prepare_icon(&src).expect("should accept SVG");
+        let prepared = prepare_icon(&src, Lang::En).expect("should accept SVG");
         let report = install_icon(&prepared, "demo-svg", &base).expect("install should succeed");
 
         assert!(report.installed_svg.unwrap().exists());
@@ -348,6 +398,10 @@ mod tests {
             let loaded = image::open(&p).unwrap();
             assert_eq!(loaded.dimensions(), (size, size));
         }
+
+        // resolve_icon_in_dirs should prefer scalable SVG over PNGs
+        let resolved = resolve_icon_in_dirs("demo-svg", &base).unwrap();
+        assert_eq!(resolved, base.join("scalable/apps/demo-svg.svg"));
 
         let _ = fs::remove_file(&src);
         let _ = fs::remove_dir_all(&base);
