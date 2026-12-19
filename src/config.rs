@@ -230,6 +230,18 @@ pub fn restore_original_icon_in(
     Ok(meta.original_icon)
 }
 
+/// Remove any saved icon backup directory for `desktop_path` (used when deleting a `.desktop` file).
+pub fn remove_backup(desktop_path: &Path) {
+    remove_backup_in(&backups_dir(), desktop_path);
+}
+
+pub fn remove_backup_in(backups_root: &Path, desktop_path: &Path) {
+    let bdir = backup_dir_for(backups_root, desktop_path);
+    if bdir.exists() {
+        let _ = fs::remove_dir_all(&bdir);
+    }
+}
+
 fn hicolor_relative_paths(icon_name: &str) -> Vec<PathBuf> {
     let mut paths = Vec::with_capacity(icons::ICON_SIZES.len() + 1);
     paths.push(PathBuf::from(format!("scalable/apps/{icon_name}.svg")));

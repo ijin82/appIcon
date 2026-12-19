@@ -322,6 +322,44 @@ pub fn export_icon_file(source: &Path, dest: &Path) -> Result<(), String> {
         .map_err(|e| format!("{e}"))
 }
 
+/// Check whether `hicolor_dir` contains any installed SVG or PNG icons for `icon_name`.
+pub fn has_user_hicolor_icons(icon_name: &str, hicolor_dir: &Path) -> bool {
+    let trimmed = icon_name.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    if hicolor_dir
+        .join(format!("scalable/apps/{trimmed}.svg"))
+        .is_file()
+    {
+        return true;
+    }
+    ICON_SIZES
+        .iter()
+        .any(|size| hicolor_dir.join(format!("{size}x{size}/apps/{trimmed}.png")).is_file())
+}
+
+/// Remove all SVG and PNG icons for `icon_name` from `hicolor_dir` and refresh the icon cache.
+pub fn remove_user_hicolor_icons(icon_name: &str, hicolor_dir: &Path) {
+    let trimmed = icon_name.trim();
+    if trimmed.is_empty() {
+        return;
+    }
+
+    let svg = hicolor_dir.join(format!("scalable/apps/{trimmed}.svg"));
+    if svg.is_file() {
+        let _ = fs::remove_file(&svg);
+    }
+    for &size in ICON_SIZES {
+        let png = hicolor_dir.join(format!("{size}x{size}/apps/{trimmed}.png"));
+        if png.is_file() {
+            let _ = fs::remove_file(&png);
+        }
+    }
+
+    refresh_icon_cache(hicolor_dir);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -402,6 +440,10 @@ mod tests {
         // resolve_icon_in_dirs should prefer scalable SVG over PNGs
         let resolved = resolve_icon_in_dirs("demo-svg", &base).unwrap();
         assert_eq!(resolved, base.join("scalable/apps/demo-svg.svg"));
+        assert!(has_user_hicolor_icons("demo-svg", &base));
+
+        remove_user_hicolor_icons("demo-svg", &base);
+        assert!(!has_user_hicolor_icons("demo-svg", &base));
 
         let _ = fs::remove_file(&src);
         let _ = fs::remove_dir_all(&base);

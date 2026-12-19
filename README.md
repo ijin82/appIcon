@@ -10,8 +10,10 @@ It is designed for portable binaries, AppImages, Electron apps, and custom launc
 
 ## Key Features
 
-- **Browse & search user `.desktop` entries**:
+- **Browse, create & delete user `.desktop` entries**:
   - Lists all `.desktop` files from `~/.local/share/applications` (respecting `XDG_DATA_HOME`) with instant search by name, description, or filename.
+  - **Create new shortcuts** (`+` button in the sidebar): pick an executable binary/AppImage/script via file dialog (auto-quoting paths with spaces, suggesting `Name`, `StartupWMClass`, and a collision-free `.desktop` filename) and toggle `Terminal=true/false`.
+  - **Delete shortcuts with confirmation**: confirmation dialog (`AdwMessageDialog`) before removing a `.desktop` file, with an option to also clean up custom icons installed into `~/.local/share/icons/hicolor` and any saved backup metadata.
   - Displays current icons, file paths, and `Exec=` commands.
 - **Automatic square cropping & hicolor icon generation**:
   - **SVG icons**: installs the original vector file to `~/.local/share/icons/hicolor/scalable/apps/<name>.svg` and renders crisp PNG icons for all standard sizes (`16, 24, 32, 48, 64, 128, 256, 512` px) using `resvg` + `tiny-skia`.

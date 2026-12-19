@@ -4,6 +4,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use crate::i18n::{self, Lang};
+
 #[derive(Debug, Clone)]
 pub struct DesktopEntry {
     pub path: PathBuf,
@@ -504,6 +506,191 @@ fn apply_icon_only_edit(content: &str, new_icon: &str) -> String {
     result
 }
 
+pub struct NewDesktopSpec<'a> {
+    pub file_name: &'a str,
+    pub name: &'a str,
+    pub comment: &'a str,
+    pub exec: &'a str,
+    pub startup_wm_class: &'a str,
+    pub terminal: bool,
+}
+
+/// Convert an arbitrary name or binary stem into a clean lowercase `.desktop` filename stem.
+pub fn slugify_desktop_stem(input: &str) -> String {
+    let trimmed = input.trim();
+    let stripped = trimmed
+        .strip_suffix(".desktop")
+        .or_else(|| trimmed.strip_suffix(".DESKTOP"))
+        .or_else(|| trimmed.strip_suffix(".AppImage"))
+        .or_else(|| trimmed.strip_suffix(".appimage"))
+        .or_else(|| trimmed.strip_suffix(".sh"))
+        .unwrap_or(trimmed);
+
+    let mut out = String::with_capacity(stripped.len());
+    let mut prev_dash = false;
+    for ch in stripped.chars() {
+        if ch.is_ascii_alphanumeric() || ch == '_' || ch == '.' {
+            out.push(ch.to_ascii_lowercase());
+            prev_dash = false;
+        } else if !prev_dash {
+            out.push('-');
+            prev_dash = true;
+        }
+    }
+    out.trim_matches(|c| c == '-' || c == '.').to_string()
+}
+
+/// Normalize a user-supplied `.desktop` filename (with or without `.desktop`), preserving valid case.
+pub fn normalize_desktop_filename(input: &str) -> Option<String> {
+    let trimmed = input.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    // Strip any leading directory components if the user pasted a path
+    let base = trimmed.rsplit(['/', '\\']).next().unwrap_or(trimmed);
+    let stem = if base.len() > 8 && base[base.len() - 8..].eq_ignore_ascii_case(".desktop") {
+        &base[..base.len() - 8]
+    } else {
+        base
+    };
+
+    let mut out = String::with_capacity(stem.len());
+    let mut prev_dash = false;
+    for ch in stem.chars() {
+        if ch.is_ascii_alphanumeric() || ch == '_' || ch == '.' || ch == '-' {
+            out.push(ch);
+            prev_dash = ch == '-';
+        } else if !prev_dash {
+            out.push('-');
+            prev_dash = true;
+        }
+    }
+
+    let cleaned = out.trim_matches(|c| c == '-' || c == '.');
+    if cleaned.is_empty() {
+        None
+    } else {
+        Some(format!("{cleaned}.desktop"))
+    }
+}
+
+/// Pick a collision-free `<stem>.desktop` filename inside `dir`.
+pub fn unique_desktop_filename(dir: &Path, raw_stem: &str) -> String {
+    let base = {
+        let s = slugify_desktop_stem(raw_stem);
+        if s.is_empty() {
+            "custom-app".to_string()
+        } else {
+            s
+        }
+    };
+
+    let first = format!("{base}.desktop");
+    if !dir.join(&first).exists() {
+        return first;
+    }
+
+    for n in 2..1000 {
+        let candidate = format!("{base}-{n}.desktop");
+        if !dir.join(&candidate).exists() {
+            return candidate;
+        }
+    }
+    first
+}
+
+/// Format an executable path for the `Exec=` field, quoting it if it contains spaces or special characters.
+pub fn format_exec_path(path: &Path) -> String {
+    let raw = path.to_string_lossy();
+    if raw.chars().any(|c| c.is_whitespace() || c == '"' || c == '\'') {
+        let escaped = raw.replace('\\', "\\\\").replace('"', "\\\"");
+        format!("\"{escaped}\"")
+    } else {
+        raw.into_owned()
+    }
+}
+
+/// Create a new `.desktop` file in `dir`, refusing to overwrite an existing file.
+pub fn create_desktop_file(
+    dir: &Path,
+    spec: &NewDesktopSpec<'_>,
+    lang: Lang,
+) -> Result<PathBuf, String> {
+    let file_name = normalize_desktop_filename(spec.file_name)
+        .ok_or_else(|| i18n::tr(lang).err_empty_filename.to_string())?;
+
+    let name = spec.name.trim();
+    if name.is_empty() {
+        return Err(i18n::tr(lang).err_empty_name.to_string());
+    }
+
+    let exec = spec.exec.trim();
+    if exec.is_empty() {
+        return Err(i18n::tr(lang).err_empty_exec.to_string());
+    }
+
+    fs::create_dir_all(dir)
+        .map_err(|e| format!("Failed to create {}: {e}", dir.display()))?;
+
+    let target_path = dir.join(&file_name);
+    if target_path.exists() {
+        return Err(i18n::fmt_desktop_already_exists(lang, &file_name));
+    }
+
+    let mut lines = vec![
+        "[Desktop Entry]".to_string(),
+        "Version=1.0".to_string(),
+        "Type=Application".to_string(),
+        format!("Name={name}"),
+    ];
+
+    let comment = spec.comment.trim();
+    if !comment.is_empty() {
+        lines.push(format!("Comment={comment}"));
+    }
+
+    lines.push(format!("Exec={exec}"));
+    lines.push(format!(
+        "Terminal={}",
+        if spec.terminal { "true" } else { "false" }
+    ));
+    lines.push("StartupNotify=true".to_string());
+
+    let wm_class = spec.startup_wm_class.trim();
+    if !wm_class.is_empty() {
+        lines.push(format!("StartupWMClass={wm_class}"));
+    }
+
+    let mut content = lines.join("\n");
+    content.push('\n');
+
+    fs::write(&target_path, content)
+        .map_err(|e| format!("Failed to write {}: {e}", target_path.display()))?;
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(&target_path, fs::Permissions::from_mode(0o644));
+    }
+
+    update_desktop_database(dir);
+
+    Ok(target_path)
+}
+
+/// Delete an existing `.desktop` file and refresh the desktop database.
+pub fn delete_desktop_file(path: &Path) -> Result<(), String> {
+    let parent = path.parent().map(Path::to_path_buf);
+    fs::remove_file(path)
+        .map_err(|e| format!("Failed to delete {}: {e}", path.display()))?;
+
+    if let Some(dir) = parent {
+        update_desktop_database(&dir);
+    }
+
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -589,5 +776,71 @@ Exec=/usr/bin/foo --new-window
         let removed = apply_icon_only_edit(input, "");
         assert!(!removed.contains("Icon="));
         assert!(removed.contains("Name=App\n"));
+    }
+
+    #[test]
+    fn test_slugify_and_normalize_filename() {
+        assert_eq!(slugify_desktop_stem("My Cool App!"), "my-cool-app");
+        assert_eq!(slugify_desktop_stem("Telegram.AppImage"), "telegram");
+        assert_eq!(
+            normalize_desktop_filename("my-tool").as_deref(),
+            Some("my-tool.desktop")
+        );
+        assert_eq!(
+            normalize_desktop_filename("My Tool.desktop").as_deref(),
+            Some("My-Tool.desktop")
+        );
+        assert_eq!(normalize_desktop_filename("   "), None);
+    }
+
+    #[test]
+    fn test_format_exec_path() {
+        assert_eq!(
+            format_exec_path(Path::new("/opt/app/run")),
+            "/opt/app/run"
+        );
+        assert_eq!(
+            format_exec_path(Path::new("/home/user/My Apps/app.AppImage")),
+            "\"/home/user/My Apps/app.AppImage\""
+        );
+    }
+
+    #[test]
+    fn test_create_and_delete_desktop_file() {
+        let dir = std::env::temp_dir().join("appicon_test_create_delete");
+        let _ = fs::remove_dir_all(&dir);
+
+        let spec = NewDesktopSpec {
+            file_name: "demo-tool",
+            name: "Demo Tool",
+            comment: "Helpful utility",
+            exec: "/usr/local/bin/demo-tool",
+            startup_wm_class: "demo-tool",
+            terminal: true,
+        };
+
+        let created = create_desktop_file(&dir, &spec, Lang::En).expect("create should succeed");
+        assert_eq!(created, dir.join("demo-tool.desktop"));
+        assert!(created.is_file());
+
+        // Refuses to overwrite existing file
+        assert!(create_desktop_file(&dir, &spec, Lang::En).is_err());
+
+        // unique_desktop_filename picks -2 when demo-tool.desktop exists
+        assert_eq!(unique_desktop_filename(&dir, "Demo Tool"), "demo-tool-2.desktop");
+
+        let parsed = parse_desktop_file(&created, None).expect("parse should succeed");
+        assert_eq!(parsed.name, "Demo Tool");
+        assert_eq!(parsed.comment, "Helpful utility");
+        assert_eq!(parsed.exec, "/usr/local/bin/demo-tool");
+        assert_eq!(parsed.startup_wm_class, "demo-tool");
+
+        let raw = fs::read_to_string(&created).unwrap();
+        assert!(raw.contains("Terminal=true\n"));
+
+        delete_desktop_file(&created).expect("delete should succeed");
+        assert!(!created.exists());
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

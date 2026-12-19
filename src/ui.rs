@@ -1,4 +1,4 @@
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
@@ -8,7 +8,7 @@ use gtk4::gio;
 use gtk4::glib;
 
 use crate::config::{self, AppConfig};
-use crate::desktop::{self, DesktopEntry};
+use crate::desktop::{self, DesktopEntry, NewDesktopSpec};
 use crate::i18n::{self, Lang};
 use crate::icons::{self, PreparedIcon};
 
@@ -26,6 +26,7 @@ struct Widgets {
     toast_overlay: adw::ToastOverlay,
     sidebar_page: adw::NavigationPage,
     content_page: adw::NavigationPage,
+    new_btn: gtk4::Button,
     refresh_btn: gtk4::Button,
     lang_btn: gtk4::Button,
     list_box: gtk4::ListBox,
@@ -34,6 +35,7 @@ struct Widgets {
     empty_status: adw::StatusPage,
     content_title: adw::WindowTitle,
     apply_bottom_btn: gtk4::Button,
+    delete_bottom_btn: gtk4::Button,
     preview_image: gtk4::Image,
     choose_icon_btn: gtk4::Button,
     cancel_icon_btn: gtk4::Button,
@@ -69,6 +71,10 @@ pub fn build_ui(app: &adw::Application) {
 
     // --- Sidebar ---
     let sidebar_header = adw::HeaderBar::new();
+    let new_btn = gtk4::Button::from_icon_name("list-add-symbolic");
+    new_btn.set_tooltip_text(Some(s.new_shortcut_tooltip));
+    sidebar_header.pack_start(&new_btn);
+
     let refresh_btn = gtk4::Button::from_icon_name("view-refresh-symbolic");
     refresh_btn.set_tooltip_text(Some(s.refresh_tooltip));
     sidebar_header.pack_end(&refresh_btn);
@@ -245,9 +251,18 @@ pub fn build_ui(app: &adw::Application) {
     let apply_bottom_btn = gtk4::Button::with_label(s.save_btn_label);
     apply_bottom_btn.add_css_class("suggested-action");
     apply_bottom_btn.add_css_class("pill");
-    apply_bottom_btn.set_halign(gtk4::Align::Center);
-    apply_bottom_btn.set_margin_top(6);
     apply_bottom_btn.set_sensitive(false);
+
+    let delete_bottom_btn = gtk4::Button::with_label(s.delete_shortcut_btn);
+    delete_bottom_btn.add_css_class("destructive-action");
+    delete_bottom_btn.add_css_class("pill");
+    delete_bottom_btn.set_sensitive(false);
+
+    let bottom_actions_box = gtk4::Box::new(gtk4::Orientation::Horizontal, 16);
+    bottom_actions_box.set_halign(gtk4::Align::Center);
+    bottom_actions_box.set_margin_top(6);
+    bottom_actions_box.append(&apply_bottom_btn);
+    bottom_actions_box.append(&delete_bottom_btn);
 
     let editor_box = gtk4::Box::new(gtk4::Orientation::Vertical, 20);
     editor_box.set_margin_top(20);
@@ -257,7 +272,7 @@ pub fn build_ui(app: &adw::Application) {
     editor_box.append(&icon_group);
     editor_box.append(&props_group);
     editor_box.append(&info_group);
-    editor_box.append(&apply_bottom_btn);
+    editor_box.append(&bottom_actions_box);
 
     let editor_clamp = adw::Clamp::builder()
         .maximum_size(640)
@@ -308,6 +323,7 @@ pub fn build_ui(app: &adw::Application) {
         toast_overlay,
         sidebar_page,
         content_page,
+        new_btn,
         refresh_btn,
         lang_btn,
         list_box,
@@ -316,6 +332,7 @@ pub fn build_ui(app: &adw::Application) {
         empty_status,
         content_title,
         apply_bottom_btn,
+        delete_bottom_btn,
         preview_image,
         choose_icon_btn,
         cancel_icon_btn,
@@ -337,6 +354,14 @@ pub fn build_ui(app: &adw::Application) {
     };
 
     // --- Signals ---
+    {
+        let state = Rc::clone(&state);
+        let widgets_cb = widgets.clone();
+        widgets.new_btn.connect_clicked(move |_| {
+            open_new_shortcut_dialog(Rc::clone(&state), widgets_cb.clone());
+        });
+    }
+
     {
         let state = Rc::clone(&state);
         let widgets_cb = widgets.clone();
@@ -475,6 +500,14 @@ pub fn build_ui(app: &adw::Application) {
         });
     }
 
+    {
+        let state = Rc::clone(&state);
+        let widgets_cb = widgets.clone();
+        widgets.delete_bottom_btn.connect_clicked(move |_| {
+            confirm_delete_shortcut(Rc::clone(&state), widgets_cb.clone());
+        });
+    }
+
     // Initial load
     reload_entries(&state, &widgets);
     window.present();
@@ -493,10 +526,14 @@ fn apply_language(state: &Rc<RefCell<AppState>>, widgets: &Widgets) {
 
     widgets.sidebar_page.set_title(s.sidebar_title);
     widgets.content_page.set_title(s.editor_page_title);
+    widgets
+        .new_btn
+        .set_tooltip_text(Some(s.new_shortcut_tooltip));
     widgets.refresh_btn.set_tooltip_text(Some(s.refresh_tooltip));
     widgets.search_entry.set_placeholder_text(Some(s.search_placeholder));
     widgets.lang_btn.set_label(s.lang_btn_label);
     widgets.lang_btn.set_tooltip_text(Some(s.lang_btn_tooltip));
+    widgets.delete_bottom_btn.set_label(s.delete_shortcut_btn);
 
     widgets.empty_status.set_title(s.empty_title);
     widgets.empty_status.set_description(Some(s.empty_description));
@@ -654,6 +691,7 @@ fn populate_editor(entry: &DesktopEntry, state: &Rc<RefCell<AppState>>, widgets:
 
     update_preview_for_entry(entry, None, lang, widgets);
     update_icon_action_buttons(entry, widgets);
+    widgets.delete_bottom_btn.set_sensitive(true);
     update_save_button_state(state, widgets);
 }
 
@@ -1035,6 +1073,383 @@ fn save_changes(state: &Rc<RefCell<AppState>>, widgets: &Widgets) {
         summary_msg = s.toast_desktop_updated.to_string();
     }
     show_toast(&widgets.toast_overlay, &summary_msg);
+}
+
+fn open_new_shortcut_dialog(state: Rc<RefCell<AppState>>, widgets: Widgets) {
+    let lang = state.borrow().lang;
+    let s = i18n::tr(lang);
+
+    let dialog_win = adw::Window::builder()
+        .transient_for(&widgets.window)
+        .modal(true)
+        .title(s.new_dialog_title)
+        .default_width(520)
+        .build();
+
+    let header = adw::HeaderBar::new();
+    header.set_show_start_title_buttons(false);
+    header.set_show_end_title_buttons(false);
+
+    let cancel_btn = gtk4::Button::with_label(s.new_cancel_btn);
+    let create_btn = gtk4::Button::with_label(s.new_create_btn);
+    create_btn.add_css_class("suggested-action");
+    create_btn.set_sensitive(false);
+
+    header.pack_start(&cancel_btn);
+    header.pack_end(&create_btn);
+
+    let name_row = adw::EntryRow::builder().title(s.name_row_title).build();
+
+    let exec_row = adw::EntryRow::builder().title(s.new_exec_title).build();
+    let browse_exec_btn = gtk4::Button::from_icon_name("document-open-symbolic");
+    browse_exec_btn.add_css_class("flat");
+    browse_exec_btn.set_valign(gtk4::Align::Center);
+    browse_exec_btn.set_tooltip_text(Some(s.new_browse_exec_tooltip));
+    exec_row.add_suffix(&browse_exec_btn);
+
+    let comment_row = adw::EntryRow::builder().title(s.comment_row_title).build();
+
+    let wm_row = adw::EntryRow::builder().title(s.wm_class_row_title).build();
+    let auto_wm_btn = gtk4::Button::from_icon_name("system-search-symbolic");
+    auto_wm_btn.add_css_class("flat");
+    auto_wm_btn.set_valign(gtk4::Align::Center);
+    auto_wm_btn.set_tooltip_text(Some(s.auto_wm_tooltip));
+    wm_row.add_suffix(&auto_wm_btn);
+
+    let file_row = adw::EntryRow::builder().title(s.new_file_name_title).build();
+
+    let terminal_row = adw::SwitchRow::builder()
+        .title(s.new_terminal_title)
+        .subtitle(s.new_terminal_subtitle)
+        .active(false)
+        .build();
+
+    let group = adw::PreferencesGroup::new();
+    group.add(&name_row);
+    group.add(&exec_row);
+    group.add(&comment_row);
+    group.add(&wm_row);
+    group.add(&file_row);
+    group.add(&terminal_row);
+
+    let content_box = gtk4::Box::new(gtk4::Orientation::Vertical, 16);
+    content_box.set_margin_top(18);
+    content_box.set_margin_bottom(22);
+    content_box.set_margin_start(18);
+    content_box.set_margin_end(18);
+    content_box.append(&group);
+
+    let clamp = adw::Clamp::builder()
+        .maximum_size(520)
+        .child(&content_box)
+        .build();
+
+    let toolbar = adw::ToolbarView::new();
+    toolbar.add_top_bar(&header);
+    toolbar.set_content(Some(&clamp));
+
+    let dlg_toast = adw::ToastOverlay::new();
+    dlg_toast.set_child(Some(&toolbar));
+    dialog_win.set_content(Some(&dlg_toast));
+
+    // Close on Escape
+    let key_ctrl = gtk4::EventControllerKey::new();
+    {
+        let dialog_win_cb = dialog_win.clone();
+        key_ctrl.connect_key_pressed(move |_, key, _, _| {
+            if key == gdk::Key::Escape {
+                dialog_win_cb.close();
+                glib::Propagation::Stop
+            } else {
+                glib::Propagation::Proceed
+            }
+        });
+    }
+    dialog_win.add_controller(key_ctrl);
+
+    {
+        let dialog_win_cb = dialog_win.clone();
+        cancel_btn.connect_clicked(move |_| {
+            dialog_win_cb.close();
+        });
+    }
+
+    let filename_manual = Rc::new(Cell::new(false));
+    let updating_filename = Rc::new(Cell::new(false));
+
+    let update_create_sensitivity = {
+        let name_row = name_row.clone();
+        let exec_row = exec_row.clone();
+        let file_row = file_row.clone();
+        let create_btn = create_btn.clone();
+        move || {
+            let ok = !name_row.text().trim().is_empty()
+                && !exec_row.text().trim().is_empty()
+                && desktop::normalize_desktop_filename(&file_row.text()).is_some();
+            create_btn.set_sensitive(ok);
+        }
+    };
+
+    {
+        let file_row_cb = file_row.clone();
+        let filename_manual = Rc::clone(&filename_manual);
+        let updating_filename = Rc::clone(&updating_filename);
+        let update_sens = update_create_sensitivity.clone();
+        name_row.connect_changed(move |row| {
+            if !filename_manual.get() {
+                let txt = row.text();
+                let trimmed = txt.trim();
+                updating_filename.set(true);
+                if trimmed.is_empty() {
+                    file_row_cb.set_text("");
+                } else {
+                    let suggested =
+                        desktop::unique_desktop_filename(&desktop::applications_dir(), trimmed);
+                    file_row_cb.set_text(&suggested);
+                }
+                updating_filename.set(false);
+            }
+            update_sens();
+        });
+    }
+
+    {
+        let filename_manual = Rc::clone(&filename_manual);
+        let updating_filename = Rc::clone(&updating_filename);
+        let update_sens = update_create_sensitivity.clone();
+        file_row.connect_changed(move |row| {
+            if !updating_filename.get() {
+                filename_manual.set(!row.text().trim().is_empty());
+            }
+            update_sens();
+        });
+    }
+
+    {
+        let update_sens = update_create_sensitivity.clone();
+        exec_row.connect_changed(move |_| {
+            update_sens();
+        });
+    }
+
+    {
+        let exec_row_cb = exec_row.clone();
+        let wm_row_cb = wm_row.clone();
+        let dlg_toast_cb = dlg_toast.clone();
+        let state_cb = Rc::clone(&state);
+        auto_wm_btn.connect_clicked(move |_| {
+            let cur_lang = state_cb.borrow().lang;
+            if let Some(wm) = desktop::suggest_wm_class(&exec_row_cb.text()) {
+                wm_row_cb.set_text(&wm);
+            } else {
+                show_toast(&dlg_toast_cb, i18n::tr(cur_lang).err_no_wm_class);
+            }
+        });
+    }
+
+    {
+        let dialog_win_cb = dialog_win.clone();
+        let exec_row_cb = exec_row.clone();
+        let name_row_cb = name_row.clone();
+        let wm_row_cb = wm_row.clone();
+        let state_cb = Rc::clone(&state);
+        browse_exec_btn.connect_clicked(move |_| {
+            let cur_lang = state_cb.borrow().lang;
+            let picker = gtk4::FileDialog::builder()
+                .title(i18n::tr(cur_lang).new_exec_picker_title)
+                .modal(true)
+                .build();
+
+            let parent = dialog_win_cb.clone();
+            let exec_row_inner = exec_row_cb.clone();
+            let name_row_inner = name_row_cb.clone();
+            let wm_row_inner = wm_row_cb.clone();
+            picker.open(Some(&parent), gio::Cancellable::NONE, move |res| {
+                let Ok(file) = res else {
+                    return;
+                };
+                let Some(path) = file.path() else {
+                    return;
+                };
+
+                let formatted_exec = desktop::format_exec_path(&path);
+                exec_row_inner.set_text(&formatted_exec);
+
+                if name_row_inner.text().trim().is_empty() {
+                    if let Some(fname) = path.file_name().and_then(|n| n.to_str()) {
+                        let nice = fname
+                            .strip_suffix(".AppImage")
+                            .or_else(|| fname.strip_suffix(".appimage"))
+                            .or_else(|| fname.strip_suffix(".sh"))
+                            .unwrap_or(fname);
+                        name_row_inner.set_text(nice);
+                    }
+                }
+
+                if wm_row_inner.text().trim().is_empty() {
+                    if let Some(wm) = desktop::suggest_wm_class(&formatted_exec) {
+                        wm_row_inner.set_text(&wm);
+                    }
+                }
+            });
+        });
+    }
+
+    {
+        let dialog_win_cb = dialog_win.clone();
+        let dlg_toast_cb = dlg_toast.clone();
+        let name_row = name_row.clone();
+        let exec_row = exec_row.clone();
+        let comment_row = comment_row.clone();
+        let wm_row = wm_row.clone();
+        let file_row = file_row.clone();
+        let terminal_row = terminal_row.clone();
+        create_btn.connect_clicked(move |_| {
+            let cur_lang = state.borrow().lang;
+            let name_val = name_row.text().to_string();
+            let exec_val = exec_row.text().to_string();
+            let comment_val = comment_row.text().to_string();
+            let wm_val = wm_row.text().to_string();
+            let file_val = file_row.text().to_string();
+
+            let spec = NewDesktopSpec {
+                file_name: &file_val,
+                name: &name_val,
+                comment: &comment_val,
+                exec: &exec_val,
+                startup_wm_class: &wm_val,
+                terminal: terminal_row.is_active(),
+            };
+
+            match desktop::create_desktop_file(&desktop::applications_dir(), &spec, cur_lang) {
+                Ok(created_path) => {
+                    dialog_win_cb.close();
+                    {
+                        let mut st = state.borrow_mut();
+                        st.selected_path = Some(created_path.clone());
+                        st.staged_icon = None;
+                    }
+                    // Clear search filter if active so the newly created entry is visible and selected
+                    if !widgets.search_entry.text().is_empty() {
+                        widgets.search_entry.set_text("");
+                    }
+                    reload_entries(&state, &widgets);
+                    let created_entry = {
+                        let st = state.borrow();
+                        st.entries.iter().find(|e| e.path == created_path).cloned()
+                    };
+                    if let Some(entry) = created_entry {
+                        populate_editor(&entry, &state, &widgets);
+                    }
+                    show_toast(
+                        &widgets.toast_overlay,
+                        i18n::tr(cur_lang).toast_shortcut_created,
+                    );
+                }
+                Err(err) => {
+                    show_toast(&dlg_toast_cb, &err);
+                }
+            }
+        });
+    }
+
+    dialog_win.present();
+    name_row.grab_focus();
+}
+
+fn confirm_delete_shortcut(state: Rc<RefCell<AppState>>, widgets: Widgets) {
+    let (entry_opt, lang) = {
+        let st = state.borrow();
+        let entry = st
+            .selected_path
+            .as_ref()
+            .and_then(|p| st.entries.iter().find(|e| &e.path == p).cloned());
+        (entry, st.lang)
+    };
+
+    let Some(entry) = entry_opt else {
+        return;
+    };
+
+    let s = i18n::tr(lang);
+    let hicolor = desktop::hicolor_dir();
+
+    // Check if AppIcon installed custom hicolor icons for this shortcut.
+    let removable_icon_name = config::read_backup_meta(&config::backups_dir(), &entry.path)
+        .map(|m| m.installed_icon_name)
+        .or_else(|| {
+            let derived = desktop::derived_icon_name(&entry.path);
+            if !entry.icon.is_empty() && entry.icon == derived {
+                Some(derived)
+            } else {
+                None
+            }
+        })
+        .filter(|icon_name| icons::has_user_hicolor_icons(icon_name, &hicolor));
+
+    let body = i18n::fmt_delete_dialog_body(lang, &entry.name, &entry.file_name);
+    let dialog = adw::MessageDialog::new(
+        Some(&widgets.window),
+        Some(s.delete_dialog_heading),
+        Some(&body),
+    );
+    dialog.add_response("cancel", s.delete_cancel_btn);
+    dialog.add_response("delete", s.delete_confirm_btn);
+    dialog.set_response_appearance("delete", adw::ResponseAppearance::Destructive);
+    dialog.set_default_response(Some("cancel"));
+    dialog.set_close_response("cancel");
+
+    let remove_icons_check = removable_icon_name.as_ref().map(|_| {
+        let check = gtk4::CheckButton::with_label(s.delete_remove_icons_check);
+        check.set_active(true);
+        check.set_halign(gtk4::Align::Center);
+        dialog.set_extra_child(Some(&check));
+        check
+    });
+
+    dialog.connect_response(None, move |_, response| {
+        if response != "delete" {
+            return;
+        }
+
+        let cur_lang = state.borrow().lang;
+        if let Err(err) = desktop::delete_desktop_file(&entry.path) {
+            show_toast(&widgets.toast_overlay, &err);
+            return;
+        }
+
+        let should_remove_icons = remove_icons_check
+            .as_ref()
+            .map(|c| c.is_active())
+            .unwrap_or(false);
+        if should_remove_icons {
+            if let Some(icon_name) = removable_icon_name.as_deref() {
+                icons::remove_user_hicolor_icons(icon_name, &desktop::hicolor_dir());
+            }
+        }
+
+        config::remove_backup(&entry.path);
+
+        {
+            let mut st = state.borrow_mut();
+            st.selected_path = None;
+            st.staged_icon = None;
+        }
+        widgets.list_box.unselect_all();
+        widgets.content_stack.set_visible_child_name("empty");
+        widgets.content_title.set_title("AppIcon");
+        widgets.content_title.set_subtitle("");
+        widgets.apply_bottom_btn.set_sensitive(false);
+        widgets.delete_bottom_btn.set_sensitive(false);
+
+        reload_entries(&state, &widgets);
+        show_toast(
+            &widgets.toast_overlay,
+            i18n::tr(cur_lang).toast_shortcut_deleted,
+        );
+    });
+
+    dialog.present();
 }
 
 fn show_toast(overlay: &adw::ToastOverlay, message: &str) {

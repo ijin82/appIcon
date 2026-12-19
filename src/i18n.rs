@@ -40,6 +40,7 @@ impl Lang {
 pub struct Strings {
     // Sidebar
     pub sidebar_title: &'static str,
+    pub new_shortcut_tooltip: &'static str,
     pub refresh_tooltip: &'static str,
     pub search_placeholder: &'static str,
 
@@ -78,9 +79,27 @@ pub struct Strings {
     pub icon_name_title: &'static str,
     pub hicolor_dir_title: &'static str,
 
-    // Save button
+    // Save & Delete buttons
     pub save_btn_label: &'static str,
     pub save_icon_btn_label: &'static str,
+    pub delete_shortcut_btn: &'static str,
+
+    // New shortcut dialog
+    pub new_dialog_title: &'static str,
+    pub new_cancel_btn: &'static str,
+    pub new_create_btn: &'static str,
+    pub new_file_name_title: &'static str,
+    pub new_exec_title: &'static str,
+    pub new_browse_exec_tooltip: &'static str,
+    pub new_exec_picker_title: &'static str,
+    pub new_terminal_title: &'static str,
+    pub new_terminal_subtitle: &'static str,
+
+    // Delete confirmation dialog
+    pub delete_dialog_heading: &'static str,
+    pub delete_remove_icons_check: &'static str,
+    pub delete_cancel_btn: &'static str,
+    pub delete_confirm_btn: &'static str,
 
     // File dialogs
     pub picker_filter_name: &'static str,
@@ -89,14 +108,19 @@ pub struct Strings {
 
     // Toasts & errors
     pub err_empty_name: &'static str,
+    pub err_empty_exec: &'static str,
+    pub err_empty_filename: &'static str,
     pub err_no_wm_class: &'static str,
     pub err_icon_not_found: &'static str,
     pub toast_desktop_updated: &'static str,
     pub toast_icon_restored: &'static str,
+    pub toast_shortcut_created: &'static str,
+    pub toast_shortcut_deleted: &'static str,
 }
 
 pub const EN: Strings = Strings {
     sidebar_title: "Applications",
+    new_shortcut_tooltip: "Create new shortcut…",
     refresh_tooltip: "Refresh .desktop list",
     search_placeholder: "Search applications…",
 
@@ -132,20 +156,41 @@ pub const EN: Strings = Strings {
 
     save_btn_label: "Save Changes",
     save_icon_btn_label: "Save & Install Icon",
+    delete_shortcut_btn: "Delete Shortcut…",
+
+    new_dialog_title: "New Shortcut",
+    new_cancel_btn: "Cancel",
+    new_create_btn: "Create",
+    new_file_name_title: "File Name (.desktop)",
+    new_exec_title: "Launch Command (Exec)",
+    new_browse_exec_tooltip: "Choose executable file…",
+    new_exec_picker_title: "Choose Executable",
+    new_terminal_title: "Run in Terminal",
+    new_terminal_subtitle: "Enable for console utilities and scripts",
+
+    delete_dialog_heading: "Delete Shortcut?",
+    delete_remove_icons_check: "Also delete installed custom icons from hicolor",
+    delete_cancel_btn: "Cancel",
+    delete_confirm_btn: "Delete",
 
     picker_filter_name: "Images (PNG, SVG, JPG, WebP)",
     picker_title: "Choose Icon Image",
     export_dialog_title: "Export Icon",
 
     err_empty_name: "Name cannot be empty.",
+    err_empty_exec: "Launch command (Exec) cannot be empty.",
+    err_empty_filename: "File name cannot be empty.",
     err_no_wm_class: "Could not detect binary name from Exec",
     err_icon_not_found: "Could not find an icon file to export.",
     toast_desktop_updated: ".desktop properties updated",
     toast_icon_restored: "Original icon restored",
+    toast_shortcut_created: "Shortcut created",
+    toast_shortcut_deleted: "Shortcut deleted",
 };
 
 pub const RU: Strings = Strings {
     sidebar_title: "Приложения",
+    new_shortcut_tooltip: "Создать новый ярлык…",
     refresh_tooltip: "Обновить список .desktop",
     search_placeholder: "Поиск приложений…",
 
@@ -181,16 +226,36 @@ pub const RU: Strings = Strings {
 
     save_btn_label: "Сохранить изменения",
     save_icon_btn_label: "Сохранить и установить иконку",
+    delete_shortcut_btn: "Удалить ярлык…",
+
+    new_dialog_title: "Новый ярлык",
+    new_cancel_btn: "Отмена",
+    new_create_btn: "Создать",
+    new_file_name_title: "Имя файла (.desktop)",
+    new_exec_title: "Команда запуска (Exec)",
+    new_browse_exec_tooltip: "Выбрать исполняемый файл…",
+    new_exec_picker_title: "Выберите исполняемый файл",
+    new_terminal_title: "Запускать в терминале",
+    new_terminal_subtitle: "Включите для консольных утилит и скриптов",
+
+    delete_dialog_heading: "Удалить ярлык?",
+    delete_remove_icons_check: "Также удалить установленные иконки из hicolor",
+    delete_cancel_btn: "Отмена",
+    delete_confirm_btn: "Удалить",
 
     picker_filter_name: "Изображения (PNG, SVG, JPG, WebP)",
     picker_title: "Выберите изображение для иконки",
     export_dialog_title: "Экспортировать иконку",
 
     err_empty_name: "Название не может быть пустым.",
+    err_empty_exec: "Команда запуска (Exec) не может быть пустой.",
+    err_empty_filename: "Имя файла не может быть пустым.",
     err_no_wm_class: "Не удалось определить имя бинарника из Exec",
     err_icon_not_found: "Не удалось найти файл текущей иконки для экспорта.",
     toast_desktop_updated: "Параметры .desktop обновлены",
     toast_icon_restored: "Оригинальная иконка восстановлена",
+    toast_shortcut_created: "Ярлык создан",
+    toast_shortcut_deleted: "Ярлык удалён",
 };
 
 pub fn tr(lang: Lang) -> &'static Strings {
@@ -251,5 +316,23 @@ pub fn fmt_raster_summary_cropped(lang: Lang, fname: &str, w: u32, h: u32, side:
     match lang {
         Lang::En => format!("{fname} — {w}×{h} → square {side}×{side} → PNG 16..512 px"),
         Lang::Ru => format!("{fname} — {w}×{h} → квадрат {side}×{side} → PNG 16..512 px"),
+    }
+}
+
+pub fn fmt_delete_dialog_body(lang: Lang, name: &str, file_name: &str) -> String {
+    match lang {
+        Lang::En => format!(
+            "Are you sure you want to delete “{name}” ({file_name})? This action cannot be undone."
+        ),
+        Lang::Ru => format!(
+            "Вы действительно хотите удалить «{name}» ({file_name})? Это действие нельзя отменить."
+        ),
+    }
+}
+
+pub fn fmt_desktop_already_exists(lang: Lang, file_name: &str) -> String {
+    match lang {
+        Lang::En => format!("File {file_name} already exists."),
+        Lang::Ru => format!("Файл {file_name} уже существует."),
     }
 }
