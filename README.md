@@ -6,7 +6,7 @@
 
 It is designed for portable binaries, AppImages, Electron apps, and custom launchers in `~/.local/share/applications` that lack a proper icon, display a generic fallback gear in Dash to Dock / `Alt+Tab`, or need their name and description customized.
 
----
+<img alt="Screenshot From 2026-12-20 15-04-59" src="https://github.com/user-attachments/assets/2dd88e42-a19e-4370-a2d5-c74abd1b1ef4" />
 
 ## Key Features
 
